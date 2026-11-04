@@ -14,7 +14,7 @@ export interface PaymentIntent {
 export interface PaymentProvider {
   createPaymentIntent(input: { bookingId: string; amount: number }): Promise<PaymentIntent>;
   registerWebhook(): Promise<Record<string, unknown>>;
-  verifyCallback(payload: Record<string, unknown>): Promise<{ bookingId?: string; status: PaymentStatus; providerRef: string; provider: string }>;
+  verifyCallback(payload: Record<string, unknown>): Promise<{ bookingId?: string; status: PaymentStatus; providerRef: string; provider: string; amount?: number }>;
   getStatus(providerRef: string): Promise<PaymentStatus>;
 }
 
@@ -52,7 +52,7 @@ export class MockApiPayProvider implements PaymentProvider {
 
   async verifyCallback(
     _payload: Record<string, unknown>,
-  ): Promise<{ bookingId?: string; status: PaymentStatus; providerRef: string; provider: string }> {
+  ): Promise<{ bookingId?: string; status: PaymentStatus; providerRef: string; provider: string; amount?: number }> {
     throw new BadRequestException("Payment callbacks are disabled while PAYMENT_PROVIDER=mock-apipay");
   }
 
@@ -150,11 +150,13 @@ export class ApiPayHttpProvider implements PaymentProvider {
     const providerRef = String(data.paymentRequestId ?? paymentRequest?.id ?? payload.providerRef ?? payload.paymentRequestId ?? payload.paymentId ?? payload.id ?? data.transactionId ?? bookingId ?? "").trim();
     if (!bookingId && !providerRef) throw new BadRequestException("ApiPay webhook is missing booking or payment reference");
 
+    const rawAmount = Number(data.amount ?? data.transferAmount ?? data.transactionAmount ?? payload.amount);
     return {
       bookingId,
       status,
       providerRef,
-      provider: "apipay"
+      provider: "apipay",
+      amount: Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : undefined
     };
   }
 
@@ -229,7 +231,7 @@ export class ApiPayHttpProvider implements PaymentProvider {
   }
 
   private redirectUrl(bookingId: string) {
-    const fallback = "https://homestaytayninh-frontend.vercel.app/payment/result";
+    const fallback = "https://tayninhhomestay.id.vn/payment/result";
     const configured = this.config.get<string>("APIPAY_RETURN_URL") || this.config.get<string>("FRONTEND_URL") || fallback;
     const url = new URL(configured.endsWith("/payment/result") ? configured : `${configured.replace(/\/$/, "")}/payment/result`);
     url.searchParams.set("bookingId", bookingId);

@@ -22,23 +22,23 @@ services:
       - key: APIPAY_SECRET_KEY
         sync: false
       - key: APIPAY_RETURN_URL
-        value: https://homestaytayninh-frontend.vercel.app/payment/result
+        value: https://tayninhhomestay.id.vn/payment/result
       - key: APIPAY_CALLBACK_URL
-        value: https://homestaytayninh-backend.onrender.com/api/payments/apipay/webhook
+        sync: false
       - key: APIPAY_WEBHOOK_CREATE_PATH
         value: /v1/client/webhooks
       - key: APIPAY_WEBHOOK_TYPE
         value: IN
       - key: WEB_ORIGIN
-        sync: false
+        value: https://tayninhhomestay.id.vn,https://www.tayninhhomestay.id.vn,https://homestaytayninh-frontend.vercel.app
       - key: REDIS_URL
         sync: false
       - key: SESSION_TTL_SECONDS
         value: "604800"
       - key: REDIS_AUTO_SEED
-        value: "true"
-      - key: REDIS_SEED_DEMO
-        value: "true"
+        value: "false"
+      - key: APIPAY_WEBHOOK_SECRET
+        sync: false
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: RABBITMQ_URL

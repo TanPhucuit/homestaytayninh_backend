@@ -1,4 +1,6 @@
-import { BadGatewayException, BadRequestException, Body, Controller, Get, Inject, Logger, Param, Post, Req, UseGuards } from "@nestjs/common";
+import { BadGatewayException, BadRequestException, Body, Controller, Get, Inject, Logger, Param, Post, Query, Req, UnauthorizedException, UseGuards } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { timingSafeEqual } from "crypto";
 import type { Request } from "express";
 import { Booking, PaymentStatus } from "../common/domain";
 import { Public, Roles } from "../common/auth.decorator";
@@ -17,7 +19,8 @@ export class PaymentsController {
   constructor(
     @Inject(BusinessStoreService) private readonly store: BusinessStoreService,
     @Inject(EventsService) private readonly events: EventsService,
-    @Inject(PaymentProviderService) private readonly provider: PaymentProviderService
+    @Inject(PaymentProviderService) private readonly provider: PaymentProviderService,
+    @Inject(ConfigService) private readonly config: ConfigService
   ) {}
 
   @Post("initiate")
@@ -43,15 +46,17 @@ export class PaymentsController {
 
   @Post("callback")
   @Public()
-  async callback(@Body() body: Record<string, unknown>) {
-    void this.processWebhook(body);
+  async callback(@Body() body: Record<string, unknown>, @Query("token") token?: string) {
+    this.assertWebhookToken(token);
+    await this.processWebhook(body);
     return { received: true };
   }
 
   @Post("apipay/webhook")
   @Public()
-  async apipayWebhook(@Body() body: Record<string, unknown>) {
-    void this.processWebhook(body);
+  async apipayWebhook(@Body() body: Record<string, unknown>, @Query("token") token?: string) {
+    this.assertWebhookToken(token);
+    await this.processWebhook(body);
     return { received: true };
   }
 
@@ -59,6 +64,23 @@ export class PaymentsController {
   @Roles("ADMIN")
   async registerApiPayWebhook() {
     return this.provider.registerWebhook();
+  }
+
+  // Webhook URL registered with ApiPay must carry ?token=<APIPAY_WEBHOOK_SECRET>.
+  private assertWebhookToken(token?: string) {
+    const secret = this.config.get<string>("APIPAY_WEBHOOK_SECRET");
+    if (!secret) {
+      if (process.env.NODE_ENV === "production") {
+        this.logger.error("APIPAY_WEBHOOK_SECRET is not set; rejecting webhook");
+        throw new UnauthorizedException("Webhook is not configured");
+      }
+      return;
+    }
+    const expected = Buffer.from(secret);
+    const actual = Buffer.from(String(token ?? ""));
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+      throw new UnauthorizedException("Invalid webhook token");
+    }
   }
 
   private async processWebhook(body: Record<string, unknown>) {
@@ -73,6 +95,14 @@ export class PaymentsController {
         this.logger.warn(`ApiPay webhook ignored for cancelled booking=${booking.id} incomingStatus=${verified.status} providerRef=${verified.providerRef}`);
         return;
       }
+      if (verified.status === "PAID") {
+        if (verified.amount === undefined) {
+          this.logger.warn(`ApiPay webhook for booking=${booking.id} has no amount field; cannot verify paid amount`);
+        } else if (verified.amount < booking.grandTotal) {
+          this.logger.error(`ApiPay webhook underpaid booking=${booking.id} received=${verified.amount} expected=${booking.grandTotal}; not marking PAID`);
+          return;
+        }
+      }
       const payment = await this.store.upsertPayment(booking.id, {
         provider: verified.provider,
         providerRef: verified.providerRef,
@@ -84,6 +114,7 @@ export class PaymentsController {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error(`ApiPay webhook processing failed: ${message}`);
+      throw new BadGatewayException("Webhook processing failed");
     }
   }
 

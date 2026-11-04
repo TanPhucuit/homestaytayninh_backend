@@ -2,7 +2,11 @@ import { NestFactory } from "@nestjs/core";
 import { AppModule } from "./app.module";
 
 function allowedOrigins() {
-  const defaults = ["https://homestaytayninh-frontend.vercel.app"];
+  const defaults = [
+    "https://tayninhhomestay.id.vn",
+    "https://www.tayninhhomestay.id.vn",
+    "https://homestaytayninh-frontend.vercel.app"
+  ];
   const configured = process.env.WEB_ORIGIN?.split(",").map((origin) => origin.trim()).filter(Boolean) ?? [];
   return Array.from(new Set([...defaults, ...configured]));
 }

@@ -1074,8 +1074,9 @@ export class BusinessStoreService implements OnModuleInit {
   }
 
   private shouldSeedDemoData() {
-    if (process.env.REDIS_AUTO_SEED === "false") return false;
-    return true;
+    // Demo accounts use a known password: never seed in production, and require an explicit opt-in elsewhere.
+    if (process.env.NODE_ENV === "production") return false;
+    return process.env.REDIS_AUTO_SEED === "true";
   }
 
   private async ensureMinimumDemoRoomsForHomestays() {
