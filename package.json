@@ -7,7 +7,8 @@
     "build": "nest build",
     "start": "node dist/main.js",
     "start:prod": "node dist/main.js",
-    "test": "vitest run"
+    "test": "vitest run",
+    "secure:prod": "node scripts/secure-production.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^10.4.19",
