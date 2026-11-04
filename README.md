@@ -159,8 +159,8 @@ APIPAY_CREATE_PAYMENT_PATH=/v1/client/payment-requests
 APIPAY_BANK_PUBLIC_ID=<bank-public-id>
 APIPAY_ACCESS_KEY=<access-key>
 APIPAY_SECRET_KEY=<secret-key>
-APIPAY_RETURN_URL=https://homestaytayninh-frontend.vercel.app/payment/result
-APIPAY_CALLBACK_URL=https://homestaytayninh-backend.onrender.com/api/payments/apipay/webhook
+APIPAY_RETURN_URL=https://tayninhhomestay.id.vn/payment/result
+APIPAY_CALLBACK_URL=https://api.tayninhhomestay.id.vn/api/payments/apipay/webhook?token=<APIPAY_WEBHOOK_SECRET>
 APIPAY_WEBHOOK_CREATE_PATH=/v1/client/webhooks
 APIPAY_WEBHOOK_TYPE=IN
 ```

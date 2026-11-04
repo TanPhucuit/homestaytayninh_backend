@@ -5,7 +5,7 @@ function allowedOrigins() {
   const defaults = [
     "https://tayninhhomestay.id.vn",
     "https://www.tayninhhomestay.id.vn",
-    "https://homestaytayninh-frontend.vercel.app"
+    "https://homestaytayninh-frontend.onrender.com"
   ];
   const configured = process.env.WEB_ORIGIN?.split(",").map((origin) => origin.trim()).filter(Boolean) ?? [];
   return Array.from(new Set([...defaults, ...configured]));

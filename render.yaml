@@ -30,7 +30,7 @@ services:
       - key: APIPAY_WEBHOOK_TYPE
         value: IN
       - key: WEB_ORIGIN
-        value: https://tayninhhomestay.id.vn,https://www.tayninhhomestay.id.vn,https://homestaytayninh-frontend.vercel.app
+        value: https://tayninhhomestay.id.vn,https://www.tayninhhomestay.id.vn,https://homestaytayninh-frontend.onrender.com
       - key: REDIS_URL
         sync: false
       - key: SESSION_TTL_SECONDS
