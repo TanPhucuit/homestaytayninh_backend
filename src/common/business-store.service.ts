@@ -55,6 +55,7 @@ export class BusinessStoreService implements OnModuleInit {
     if (this.shouldSeedDemoData()) {
       await this.seedDemoDataIfEmpty();
       await this.ensureMinimumDemoRoomsForHomestays();
+      await this.seedMockActivity();
     }
   }
 
@@ -1570,6 +1571,226 @@ export class BusinessStoreService implements OnModuleInit {
     };
     await this.redis.set(this.key("report", report.id), report);
     await this.redis.sadd("idx:reports", report.id);
+  }
+
+  // Rich mock data so every role and flow can be exercised locally.
+  // Fixed ids + a marker key keep it idempotent; it only runs where demo seeding is allowed (never in production).
+  private async seedMockActivity() {
+    const marker = "seed:mock-activity-v1";
+    if (await this.redis.exists(marker)) return;
+    const now = this.now();
+    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    const password = this.hashPassword("demo123");
+
+    const customerSeeds: Array<[string, string, string, string, boolean]> = [
+      ["u-mock-khach-1", "Nguyễn Minh Anh", "minhanh@khach.demo.local", "0902000001", false],
+      ["u-mock-khach-2", "Trần Quốc Bảo", "quocbao@khach.demo.local", "0902000002", false],
+      ["u-mock-khach-3", "Lê Thu Hà", "thuha@khach.demo.local", "0902000003", false],
+      ["u-mock-khach-4", "Phạm Gia Huy", "giahuy@khach.demo.local", "0902000004", false],
+      ["u-mock-khach-5", "Võ Ngọc Lan", "ngoclan@khach.demo.local", "0902000005", false],
+      ["u-mock-khach-6", "Đặng Hoàng Nam", "hoangnam@khach.demo.local", "0902000006", false],
+      ["u-mock-khach-7", "Bùi Thanh Tâm", "thanhtam@khach.demo.local", "0902000007", false],
+      ["u-mock-khach-8", "Hồ Văn Khánh", "vankhanh@khach.demo.local", "0902000008", true]
+    ];
+    for (const [id, name, email, phone, banned] of customerSeeds) {
+      await this.upsertDemoUser({ id, name, email, phone, role: "CUSTOMER", banned, authLinked: true, passwordHash: password, createdAt: now, updatedAt: now });
+    }
+    const customers = customerSeeds.filter((seed) => !seed[4]);
+
+    const passwordCustomer = await this.get<UserRecord>("user", "u-customer-password-demo");
+    if (passwordCustomer) await this.ensureCustomerDemoBookings(passwordCustomer);
+
+    const serviceTemplates = [
+      { key: "breakfast", name: "Bữa sáng địa phương", description: "Bánh canh Trảng Bàng, bánh tráng phơi sương và cà phê", unitPrice: 80000, included: false },
+      { key: "bbq", name: "Set BBQ sân vườn", description: "Thịt nướng, rau rừng và nước chấm cho nhóm 4 người", unitPrice: 420000, included: false },
+      { key: "motorbike", name: "Thuê xe máy", description: "Xe số hoặc tay ga, kèm 2 mũ bảo hiểm, giá theo ngày", unitPrice: 150000, included: false },
+      { key: "trekking", name: "Tour trekking núi Bà Đen", description: "Hướng dẫn viên địa phương, xuất phát 5h sáng", unitPrice: 300000, included: false },
+      { key: "welcome", name: "Nước uống chào mừng", description: "Trà mãng cầu Bà Đen khi nhận phòng", unitPrice: 0, included: true }
+    ];
+    const reviewPool = [
+      "Phòng sạch, chủ nhà nhiệt tình, buổi sáng nghe chim hót rất thư giãn.",
+      "Vị trí thuận tiện để lên núi Bà Đen, có chỗ đậu xe rộng.",
+      "Bữa sáng ngon, đặc biệt bánh canh. Sẽ quay lại cùng gia đình.",
+      "Không gian yên tĩnh, hợp nghỉ cuối tuần. Wifi hơi chậm vào buổi tối.",
+      "Set BBQ đầy đủ, nhân viên hỗ trợ nướng rất chu đáo.",
+      "Thanh toán bằng QR nhanh, nhận xác nhận ngay sau khi chuyển khoản.",
+      "Phòng rộng, giường êm, view vườn đẹp. Giá hợp lý so với chất lượng.",
+      "Trẻ con rất thích khu vườn và hồ bơi mini.",
+      "Check-in linh hoạt, chủ nhà gửi hướng dẫn đường đi rõ ràng.",
+      "Lần đầu thử glamping, trải nghiệm đáng nhớ, đêm hơi lạnh nên mang áo khoác."
+    ];
+
+    const homestays = (await this.all<HomestayRecord>("idx:homestays", "homestay")).filter((item) => !item.deleted);
+    const staffHomestays = new Set(await this.redis.smembers(this.key("staff_assignments", "u-owner-staff-demo")));
+
+    for (const [index, homestay] of homestays.entries()) {
+      // Services: make sure every homestay has add-ons and one included service.
+      const existing = await this.servicesForHomestay(homestay.id);
+      const addOnCount = existing.filter((service) => !service.included).length;
+      for (const template of serviceTemplates) {
+        if (!template.included && addOnCount >= 3) continue;
+        if (template.included && existing.some((service) => service.included)) continue;
+        const service: ServiceRecord = {
+          id: `svc-mock-${homestay.id}-${template.key}`,
+          homestayId: homestay.id,
+          name: template.name,
+          description: template.description,
+          unitPrice: template.unitPrice,
+          included: template.included,
+          active: true,
+          createdAt: now
+        };
+        await this.redis.set(this.key("service", service.id), service);
+        await this.redis.sadd(this.key("homestay_services", homestay.id), service.id);
+      }
+      const addOns = (await this.servicesForHomestay(homestay.id)).filter((service) => !service.included && service.active);
+
+      // Reviews: three per homestay.
+      for (let n = 0; n < 3; n += 1) {
+        const review: Review = {
+          id: `rv-mock-${homestay.id}-${n}`,
+          userId: customers[(index + n) % customers.length][0],
+          rating: n === 2 && index % 3 === 0 ? 4 : 5,
+          comment: reviewPool[(index * 3 + n) % reviewPool.length]
+        };
+        await this.redis.set(this.key("review", review.id), review);
+        await this.redis.sadd(this.key("homestay_reviews", homestay.id), review.id);
+      }
+
+      const rooms = (await this.roomsForHomestay(homestay.id)).filter((room) => room.active);
+      if (!rooms.length) continue;
+
+      // Seasonal rate on the first room for the coming year-end period.
+      const rate: RoomRateRecord = {
+        id: `rate-mock-${homestay.id}-yearend`,
+        roomId: rooms[0].id,
+        startDate: day(20),
+        endDate: day(50),
+        pricePerNight: this.roundPrice(rooms[0].pricePerNight * 1.15),
+        createdAt: now
+      };
+      await this.redis.set(this.key("room_rate", rate.id), rate);
+      await this.redis.sadd(this.key("room_rates", rate.roomId), rate.id);
+
+      // Bookings across the whole lifecycle.
+      const plans: Array<{ tag: string; status: BookingStatus; checkIn: number; nights: number; payment: Payment["status"]; serviceStatus?: BookingService["status"]; proxy?: boolean }> = [
+        { tag: "completed", status: "COMPLETED", checkIn: -30 - index, nights: 2, payment: "PAID", serviceStatus: "SERVED" },
+        { tag: "in-stay", status: "IN_STAY", checkIn: -1, nights: 3, payment: index % 2 ? "PAID" : "PENDING", serviceStatus: "PREPARING" },
+        { tag: "confirmed", status: "CONFIRMED", checkIn: 10 + index, nights: 2, payment: "PAID" },
+        { tag: "pending", status: "PENDING", checkIn: 25 + index, nights: 1, payment: index % 2 ? "FAILED" : "INITIATED", proxy: staffHomestays.has(homestay.id) }
+      ];
+      if (index % 3 === 0) plans.push({ tag: "cancelled", status: "CANCELLED", checkIn: 5 + index, nights: 2, payment: "CANCELLED" });
+
+      for (const [k, plan] of plans.entries()) {
+        const id = `bk-mock-${homestay.id}-${plan.tag}`;
+        if (await this.redis.exists(this.key("booking", id))) continue;
+        const [customerId, customerName, , customerPhone] = customers[(index + k) % customers.length];
+        const room = rooms[k % rooms.length];
+        const service = plan.serviceStatus ? addOns[k % Math.max(addOns.length, 1)] : undefined;
+        const roomTotal = room.pricePerNight * plan.nights;
+        const serviceTotal = service ? service.unitPrice : 0;
+        const taxTotal = Math.round((roomTotal + serviceTotal) * 0.1);
+        const booking: BookingRecord = {
+          id,
+          customerId,
+          homestayId: homestay.id,
+          roomId: room.id,
+          guestName: customerName,
+          guestPhone: customerPhone,
+          guestCount: Math.min(room.capacity, 2),
+          checkIn: day(plan.checkIn),
+          checkOut: day(plan.checkIn + plan.nights),
+          status: plan.status,
+          roomTotal,
+          serviceTotal,
+          taxTotal,
+          grandTotal: roomTotal + serviceTotal + taxTotal,
+          proxyCreatedBy: plan.proxy ? "u-owner-staff-demo" : undefined,
+          createdAt: new Date(Date.now() - (60 - index - k) * 3_600_000).toISOString()
+        };
+        await this.redis.set(this.key("booking", id), booking);
+        await this.redis.sadd("idx:bookings", id);
+        await this.redis.sadd(this.key("customer_bookings", customerId), id);
+        if (service) {
+          await this.saveBookingService({
+            id: `bs-${id}`,
+            bookingId: id,
+            serviceId: service.id,
+            name: service.name,
+            quantity: 1,
+            unitPrice: service.unitPrice,
+            total: service.unitPrice,
+            status: plan.serviceStatus!
+          });
+        }
+        const open = plan.payment === "INITIATED" || plan.payment === "PENDING" || plan.payment === "FAILED";
+        await this.savePayment({
+          id: `pay-${id}`,
+          bookingId: id,
+          provider: "mock-apipay",
+          providerRef: `mock-${id}`,
+          status: plan.payment,
+          amount: booking.grandTotal,
+          checkoutUrl: open ? `https://pay.example.local/${id}` : undefined,
+          qrUrl: open ? this.demoQrUrl(`https://pay.example.local/${id}`) : undefined
+        });
+      }
+    }
+
+    const reports: ReportRecord[] = [
+      { id: "report-mock-spam", reporterId: "u-mock-khach-1", reportedUserId: "u-mock-khach-8", reason: "Gửi tin nhắn quảng cáo lặp lại cho chủ nhà", status: "OPEN", createdAt: now },
+      { id: "report-mock-noshow", reporterId: "u-owner-demo", reportedUserId: "u-mock-khach-6", reason: "Đặt phòng rồi không đến, không báo hủy", status: "OPEN", createdAt: now },
+      { id: "report-mock-review", reporterId: "u-mock-khach-3", reportedUserId: "u-mock-khach-7", reason: "Đánh giá có ngôn từ không phù hợp", status: "OPEN", createdAt: now },
+      { id: "report-mock-resolved", reporterId: "u-mock-khach-2", reportedUserId: "u-mock-khach-5", reason: "Nghi ngờ tài khoản giả mạo (đã xác minh)", status: "RESOLVED", createdAt: now }
+    ];
+    for (const report of reports) {
+      await this.redis.set(this.key("report", report.id), report);
+      await this.redis.sadd("idx:reports", report.id);
+    }
+
+    const articles: ArticleRecord[] = [
+      {
+        id: "art-mock-banh-trang",
+        authorId: "u-staff-demo",
+        title: "Bánh tráng phơi sương: hành trình từ lò đến bàn ăn",
+        slug: "banh-trang-phoi-suong",
+        imageUrl: "https://images.unsplash.com/photo-1504674900247-0877df9cc836?auto=format&fit=crop&w=1400&q=85",
+        excerpt: "Ghé làng nghề Trảng Bàng lúc rạng sáng để xem cách làm và thưởng thức đúng kiểu người địa phương.",
+        content: "Bánh tráng phơi sương là đặc sản nổi tiếng của Trảng Bàng.\n\nNên đến làng nghề trước 6 giờ sáng để xem công đoạn phơi bánh. Ăn kèm thịt luộc, rau rừng và nước mắm chua ngọt.\n\nNhiều homestay quanh Trảng Bàng có thể sắp xếp tour tham quan và bữa sáng đặc sản.",
+        status: "PUBLISHED",
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: "art-mock-ho-dau-tieng",
+        authorId: "u-staff-demo",
+        title: "Cắm trại ven hồ Dầu Tiếng: chuẩn bị gì?",
+        slug: "cam-trai-ho-dau-tieng",
+        imageUrl: "https://images.unsplash.com/photo-1504280390367-361c6d9f38f4?auto=format&fit=crop&w=1400&q=85",
+        excerpt: "Danh sách đồ cần mang, thời điểm ngắm hoàng hôn đẹp nhất và lưu ý an toàn khi cắm trại.",
+        content: "Hồ Dầu Tiếng là hồ thủy lợi lớn nhất Đông Nam Bộ.\n\nThời điểm đẹp nhất là từ tháng 12 đến tháng 4, ít mưa. Mang theo áo khoác mỏng, đèn pin và thuốc chống muỗi.\n\nNếu không muốn tự dựng lều, các homestay glamping ven hồ có sẵn lều, nệm và set BBQ.",
+        status: "PUBLISHED",
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: "art-mock-draft-le-hoi",
+        authorId: "u-content-staff-demo",
+        title: "Lịch lễ hội Tây Ninh năm tới (bản nháp)",
+        slug: "lich-le-hoi-tay-ninh",
+        imageUrl: "",
+        excerpt: "Tổng hợp các lễ hội lớn trong năm, đang chờ kiểm duyệt.",
+        content: "Bản nháp: cần bổ sung ngày âm lịch và nguồn tham khảo.",
+        status: "DRAFT",
+        createdAt: now,
+        updatedAt: now
+      }
+    ];
+    for (const article of articles) {
+      if (!(await this.redis.exists(this.key("article", article.id)))) await this.saveArticle(article);
+    }
+
+    await this.redis.set(marker, now);
   }
 
   private async upsertDemoUser(seed: UserRecord) {

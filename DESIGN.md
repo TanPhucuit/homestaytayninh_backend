@@ -1,4 +1,4 @@
-# Terra & Leaf Design System
+# Homestay Tây Ninh Design System
 
 Source: BA document and Stitch/Figma import.
 
