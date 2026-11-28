@@ -209,6 +209,48 @@ export class BusinessStoreService implements OnModuleInit {
     return this.getHomestay(homestayId);
   }
 
+  /** OWNER may only manage staff of homestays they own; ADMIN may manage any homestay. */
+  private async assertCanManageStaff(actor: AuthenticatedUser, homestayId: string) {
+    const homestay = await this.getHomestay(homestayId);
+    if (actor.role === "ADMIN") return homestay;
+    if (actor.role === "OWNER" && homestay.ownerId === actor.id) return homestay;
+    throw new ForbiddenException("User cannot manage staff of this homestay");
+  }
+
+  async staffForHomestay(actor: AuthenticatedUser, homestayId: string): Promise<AuthenticatedUser[]> {
+    await this.assertCanManageStaff(actor, homestayId);
+    const users = await this.all<UserRecord>("idx:users", "user");
+    const staff = users.filter((user) => user.role === "OWNER_STAFF");
+    const assigned: UserRecord[] = [];
+    for (const user of staff) {
+      if ((await this.redis.smembers(this.key("staff_assignments", user.id))).includes(homestayId)) assigned.push(user);
+    }
+    return assigned.sort((a, b) => a.name.localeCompare(b.name)).map((user) => this.mapUser(user));
+  }
+
+  async assignStaff(actor: AuthenticatedUser, homestayId: string, input: { email?: unknown; staffId?: unknown }) {
+    await this.assertCanManageStaff(actor, homestayId);
+    const staffId = String(input.staffId ?? "").trim();
+    const emailValue = String(input.email ?? "").trim().toLowerCase();
+    if (!staffId && !emailValue) throw new BadRequestException("Staff email or staffId is required");
+    const targetId = staffId || (await this.redis.get<string>(this.key("user_email", emailValue))) || "";
+    const target = targetId ? await this.get<UserRecord>("user", targetId) : null;
+    if (!target) throw new NotFoundException("Staff account not found");
+    if (target.role !== "OWNER_STAFF") throw new BadRequestException("Only OWNER_STAFF accounts can be assigned to a homestay");
+    if (target.banned) throw new BadRequestException("Cannot assign a banned account");
+    await this.redis.sadd(this.key("staff_assignments", target.id), homestayId);
+    return this.mapUser(target);
+  }
+
+  async unassignStaff(actor: AuthenticatedUser, homestayId: string, staffId: string) {
+    await this.assertCanManageStaff(actor, homestayId);
+    const target = await this.get<UserRecord>("user", staffId);
+    if (!target) throw new NotFoundException("Staff account not found");
+    const removed = await this.redis.srem(this.key("staff_assignments", target.id), homestayId);
+    if (!removed) throw new NotFoundException("Staff is not assigned to this homestay");
+    return { removed: true, staffId: target.id, homestayId };
+  }
+
   async createHomestay(user: AuthenticatedUser, body: Record<string, unknown>) {
     const ownerId = user.role === "OWNER" ? user.id : String(body.ownerId ?? "").trim();
     if (!ownerId) throw new BadRequestException("ownerId is required for administrator-created homestays");

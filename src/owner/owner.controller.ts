@@ -39,6 +39,24 @@ export class OwnerController {
     return this.store.deleteHomestay(req.user!, homestayId);
   }
 
+  @Get("homestays/:id/staff")
+  @Roles("OWNER", "ADMIN")
+  async staff(@Req() req: Request, @Param("id") homestayId: string) {
+    return this.store.staffForHomestay(req.user!, homestayId);
+  }
+
+  @Post("homestays/:id/staff")
+  @Roles("OWNER", "ADMIN")
+  async assignStaff(@Req() req: Request, @Param("id") homestayId: string, @Body() body: { email?: string; staffId?: string }) {
+    return this.store.assignStaff(req.user!, homestayId, body ?? {});
+  }
+
+  @Delete("homestays/:id/staff/:staffId")
+  @Roles("OWNER", "ADMIN")
+  async unassignStaff(@Req() req: Request, @Param("id") homestayId: string, @Param("staffId") staffId: string) {
+    return this.store.unassignStaff(req.user!, homestayId, staffId);
+  }
+
   @Get("homestays/:id/images")
   @Roles("OWNER", "ADMIN")
   async images(@Req() req: Request, @Param("id") homestayId: string) {
