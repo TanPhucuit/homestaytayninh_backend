@@ -41,6 +41,20 @@ export class AuthController {
   }
 
   @Public()
+  @Post("register")
+  async register(@Body() body: { name?: string; email?: string; password?: string }) {
+    const user = await this.store.registerWithPassword(body);
+    const session = await this.store.createSession(user);
+    return {
+      sessionToken: session.token,
+      expiresAt: session.expiresAt,
+      user,
+      role: user.role,
+      redirectTo: homeForRole(user.role)
+    };
+  }
+
+  @Public()
   @Post("login")
   async passwordLogin(@Body() body: { email?: string; password?: string }) {
     const user = await this.store.loginWithPassword(body);

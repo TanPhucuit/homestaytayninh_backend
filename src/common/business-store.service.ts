@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException, OnModuleInit, UnauthorizedException } from "@nestjs/common";
+import { ConflictException, BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException, OnModuleInit, UnauthorizedException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "crypto";
 import { RedisService } from "../redis/redis.service";
@@ -19,7 +19,7 @@ import {
 
 type BookingInput = Partial<Booking> & { serviceItems?: Array<{ serviceId: string; quantity: number }> };
 type SessionRecord = { token: string; userId: string; createdAt: string; expiresAt: string };
-type UserRecord = AuthenticatedUser & { googleSub?: string; passwordHash?: string; createdAt: string; updatedAt: string };
+type UserRecord = AuthenticatedUser & { googleSub?: string; passwordHash?: string; selfRegistered?: boolean; createdAt: string; updatedAt: string };
 type HomestayRecord = Omit<Homestay, "type" | "amenities" | "includedServices" | "services" | "rooms" | "reviews"> & {
   type: string;
   amenities: string[];
@@ -76,8 +76,13 @@ export class BusinessStoreService implements OnModuleInit {
     if (existingId) {
       const user = await this.requireUser(existingId);
       if (user.banned) throw new ForbiddenException("Authenticated user has no active profile");
+      // A self-registered password was never proven to belong to the mailbox owner. The first Google sign-in
+      // proves it, so drop that password: nobody who squatted the email keeps access.
+      const dropUnprovenPassword = !user.googleSub && user.selfRegistered;
       const updated: UserRecord = {
         ...user,
+        passwordHash: dropUnprovenPassword ? undefined : user.passwordHash,
+        selfRegistered: dropUnprovenPassword ? false : user.selfRegistered,
         googleSub: user.googleSub ?? sub,
         authLinked: true,
         name: user.name || input.name || email.split("@")[0],
@@ -106,6 +111,31 @@ export class BusinessStoreService implements OnModuleInit {
 
   async findAuthenticatedUser(authId: string, email?: string) {
     return this.findOrCreateGoogleUser({ googleSub: authId, email: email ?? "", name: email?.split("@")[0] });
+  }
+
+  async registerWithPassword(input: { name?: string; email?: string; password?: string }) {
+    const email = this.email(input.email);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) throw new BadRequestException("Email is invalid");
+    const password = String(input.password ?? "");
+    if (password.length < 8 || password.length > 128) throw new BadRequestException("Password must be 8-128 characters");
+    const name = String(input.name ?? "").trim().slice(0, 80);
+    if (!name) throw new BadRequestException("Name is required");
+    if (await this.redis.get<string>(this.key("user_email", email))) throw new ConflictException("Email already exists");
+    const now = this.now();
+    const user: UserRecord = {
+      id: this.id("u"),
+      name,
+      email,
+      role: "CUSTOMER",
+      banned: false,
+      authLinked: true,
+      selfRegistered: true,
+      passwordHash: this.hashPassword(password),
+      createdAt: now,
+      updatedAt: now
+    };
+    await this.saveUser(user);
+    return this.mapUser(user);
   }
 
   async loginWithPassword(input: { email?: string; password?: string }) {
