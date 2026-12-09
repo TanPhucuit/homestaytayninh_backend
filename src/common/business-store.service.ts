@@ -84,7 +84,7 @@ export class BusinessStoreService implements OnModuleInit {
         updatedAt: this.now()
       };
       await this.saveUser(updated);
-      if (updated.role === "CUSTOMER" && this.shouldSeedDemoData()) await this.ensureCustomerDemoBookings(updated);
+      if (updated.role === "CUSTOMER" && this.demoSeedMode() === "dev") await this.ensureCustomerDemoBookings(updated);
       return this.mapUser(updated);
     }
 
@@ -100,7 +100,7 @@ export class BusinessStoreService implements OnModuleInit {
       updatedAt: this.now()
     };
     await this.saveUser(user);
-    if (this.shouldSeedDemoData()) await this.ensureCustomerDemoBookings(user);
+    if (this.demoSeedMode() === "dev") await this.ensureCustomerDemoBookings(user);
     return this.mapUser(user);
   }
 
@@ -1119,10 +1119,16 @@ export class BusinessStoreService implements OnModuleInit {
     return new Date().toISOString();
   }
 
+  // "dev": full demo data with the shared demo password (REDIS_AUTO_SEED=true, never in production).
+  // "production": demo catalog and activity only (SEED_DEMO_DATA_PRODUCTION=true); demo accounts get no
+  // password, and any demo email that a real Google account could own is banned, so nobody can sign in as them.
+  private demoSeedMode(): "dev" | "production" | null {
+    if (process.env.NODE_ENV === "production") return process.env.SEED_DEMO_DATA_PRODUCTION === "true" ? "production" : null;
+    return process.env.REDIS_AUTO_SEED === "true" ? "dev" : null;
+  }
+
   private shouldSeedDemoData() {
-    // Demo accounts use a known password: never seed in production, and require an explicit opt-in elsewhere.
-    if (process.env.NODE_ENV === "production") return false;
-    return process.env.REDIS_AUTO_SEED === "true";
+    return this.demoSeedMode() !== null;
   }
 
   private async ensureMinimumDemoRoomsForHomestays() {
@@ -2030,7 +2036,13 @@ export class BusinessStoreService implements OnModuleInit {
     await this.redis.set(marker, now);
   }
 
-  private async upsertDemoUser(seed: UserRecord) {
+  private async upsertDemoUser(input: UserRecord) {
+    let seed = input;
+    if (this.demoSeedMode() === "production") {
+      // The project owner's real admin mailbox stays usable through Google; every other non-.local demo email is locked.
+      const lockable = seed.id !== "u-admin-demo" && !seed.email.endsWith(".local");
+      seed = { ...seed, passwordHash: undefined, banned: seed.banned || lockable };
+    }
     const existingId = await this.redis.get<string>(this.key("user_email", seed.email));
     const existing = existingId ? await this.get<UserRecord>("user", existingId) : undefined;
     if (existing) {
@@ -2038,9 +2050,9 @@ export class BusinessStoreService implements OnModuleInit {
         ...seed,
         id: existing.id,
         role: existing.role,
-        banned: existing.banned,
+        banned: this.demoSeedMode() === "production" ? existing.banned || seed.banned : existing.banned,
         authLinked: existing.authLinked,
-        passwordHash: seed.passwordHash ?? existing.passwordHash,
+        passwordHash: this.demoSeedMode() === "production" ? undefined : seed.passwordHash ?? existing.passwordHash,
         googleSub: existing.googleSub,
         createdAt: existing.createdAt,
         updatedAt: this.now()
