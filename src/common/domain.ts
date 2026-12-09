@@ -81,6 +81,7 @@ export interface Booking {
   taxTotal: number;
   grandTotal: number;
   proxyCreatedBy?: string;
+  rooms?: Array<Pick<Room, "id" | "name" | "roomType" | "pricePerNight" | "capacity">>;
   services: BookingService[];
   payment?: Payment;
   createdAt: string;

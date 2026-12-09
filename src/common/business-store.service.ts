@@ -56,6 +56,7 @@ export class BusinessStoreService implements OnModuleInit {
       await this.seedDemoDataIfEmpty();
       await this.ensureMinimumDemoRoomsForHomestays();
       await this.seedMockActivity();
+      await this.seedMockActivityV2();
     }
   }
 
@@ -890,8 +891,10 @@ export class BusinessStoreService implements OnModuleInit {
   }
 
   private async mapBooking(row: BookingRecord): Promise<Booking> {
+    const room = await this.get<RoomRecord>("room", row.roomId);
     return {
       ...row,
+      rooms: room ? [{ id: room.id, name: room.name, roomType: room.roomType, pricePerNight: room.pricePerNight, capacity: room.capacity }] : [],
       services: await this.bookingServices(row.id),
       payment: await this.redis.get<Payment>(this.key("payment_booking", row.id))
     };
@@ -1621,7 +1624,6 @@ export class BusinessStoreService implements OnModuleInit {
     const marker = "seed:mock-activity-v1";
     if (await this.redis.exists(marker)) return;
     const now = this.now();
-    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
     const password = this.hashPassword("demo123");
 
     const customerSeeds: Array<[string, string, string, string, boolean]> = [
@@ -1642,6 +1644,33 @@ export class BusinessStoreService implements OnModuleInit {
     const passwordCustomer = await this.get<UserRecord>("user", "u-customer-password-demo");
     if (passwordCustomer) await this.ensureCustomerDemoBookings(passwordCustomer);
 
+    const homestays = (await this.all<HomestayRecord>("idx:homestays", "homestay")).filter((item) => !item.deleted);
+    const staffHomestays = new Set(await this.redis.smembers(this.key("staff_assignments", "u-owner-staff-demo")));
+    await this.seedHomestayActivity(homestays, customers, staffHomestays, "u-owner-staff-demo");
+
+    const reports: ReportRecord[] = [
+      { id: "report-mock-spam", reporterId: "u-mock-khach-1", reportedUserId: "u-mock-khach-8", reason: "Gửi tin nhắn quảng cáo lặp lại cho chủ nhà", status: "OPEN", createdAt: now },
+      { id: "report-mock-noshow", reporterId: "u-owner-demo", reportedUserId: "u-mock-khach-6", reason: "Đặt phòng rồi không đến, không báo hủy", status: "OPEN", createdAt: now },
+      { id: "report-mock-review", reporterId: "u-mock-khach-3", reportedUserId: "u-mock-khach-7", reason: "Đánh giá có ngôn từ không phù hợp", status: "OPEN", createdAt: now },
+      { id: "report-mock-resolved", reporterId: "u-mock-khach-2", reportedUserId: "u-mock-khach-5", reason: "Nghi ngờ tài khoản giả mạo (đã xác minh)", status: "RESOLVED", createdAt: now }
+    ];
+    for (const report of reports) {
+      await this.redis.set(this.key("report", report.id), report);
+      await this.redis.sadd("idx:reports", report.id);
+    }
+    await this.seedMockArticlesV1(now);
+    await this.redis.set(marker, now);
+  }
+
+  // Services, reviews, a seasonal rate and bookings across the whole lifecycle for each homestay.
+  private async seedHomestayActivity(
+    homestays: HomestayRecord[],
+    customers: Array<[string, string, string, string, boolean]>,
+    staffHomestays: Set<string>,
+    proxyStaffId: string
+  ) {
+    const now = this.now();
+    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
     const serviceTemplates = [
       { key: "breakfast", name: "Bữa sáng địa phương", description: "Bánh canh Trảng Bàng, bánh tráng phơi sương và cà phê", unitPrice: 80000, included: false },
       { key: "bbq", name: "Set BBQ sân vườn", description: "Thịt nướng, rau rừng và nước chấm cho nhóm 4 người", unitPrice: 420000, included: false },
@@ -1661,9 +1690,6 @@ export class BusinessStoreService implements OnModuleInit {
       "Check-in linh hoạt, chủ nhà gửi hướng dẫn đường đi rõ ràng.",
       "Lần đầu thử glamping, trải nghiệm đáng nhớ, đêm hơi lạnh nên mang áo khoác."
     ];
-
-    const homestays = (await this.all<HomestayRecord>("idx:homestays", "homestay")).filter((item) => !item.deleted);
-    const staffHomestays = new Set(await this.redis.smembers(this.key("staff_assignments", "u-owner-staff-demo")));
 
     for (const [index, homestay] of homestays.entries()) {
       // Services: make sure every homestay has add-ons and one included service.
@@ -1747,7 +1773,7 @@ export class BusinessStoreService implements OnModuleInit {
           serviceTotal,
           taxTotal,
           grandTotal: roomTotal + serviceTotal + taxTotal,
-          proxyCreatedBy: plan.proxy ? "u-owner-staff-demo" : undefined,
+          proxyCreatedBy: plan.proxy ? proxyStaffId : undefined,
           createdAt: new Date(Date.now() - (60 - index - k) * 3_600_000).toISOString()
         };
         await this.redis.set(this.key("booking", id), booking);
@@ -1779,17 +1805,9 @@ export class BusinessStoreService implements OnModuleInit {
       }
     }
 
-    const reports: ReportRecord[] = [
-      { id: "report-mock-spam", reporterId: "u-mock-khach-1", reportedUserId: "u-mock-khach-8", reason: "Gửi tin nhắn quảng cáo lặp lại cho chủ nhà", status: "OPEN", createdAt: now },
-      { id: "report-mock-noshow", reporterId: "u-owner-demo", reportedUserId: "u-mock-khach-6", reason: "Đặt phòng rồi không đến, không báo hủy", status: "OPEN", createdAt: now },
-      { id: "report-mock-review", reporterId: "u-mock-khach-3", reportedUserId: "u-mock-khach-7", reason: "Đánh giá có ngôn từ không phù hợp", status: "OPEN", createdAt: now },
-      { id: "report-mock-resolved", reporterId: "u-mock-khach-2", reportedUserId: "u-mock-khach-5", reason: "Nghi ngờ tài khoản giả mạo (đã xác minh)", status: "RESOLVED", createdAt: now }
-    ];
-    for (const report of reports) {
-      await this.redis.set(this.key("report", report.id), report);
-      await this.redis.sadd("idx:reports", report.id);
-    }
+  }
 
+  private async seedMockArticlesV1(now: string) {
     const articles: ArticleRecord[] = [
       {
         id: "art-mock-banh-trang",
@@ -1823,6 +1841,183 @@ export class BusinessStoreService implements OnModuleInit {
         imageUrl: "",
         excerpt: "Tổng hợp các lễ hội lớn trong năm, đang chờ kiểm duyệt.",
         content: "Bản nháp: cần bổ sung ngày âm lịch và nguồn tham khảo.",
+        status: "DRAFT",
+        createdAt: now,
+        updatedAt: now
+      }
+    ];
+    for (const article of articles) {
+      if (!(await this.redis.exists(this.key("article", article.id)))) await this.saveArticle(article);
+    }
+
+  }
+
+  // Second wave of mock data: more owners and staff of every role, more homestays, customers, bookings,
+  // articles and reports. Idempotent through its own marker; never runs in production.
+  private async seedMockActivityV2() {
+    const marker = "seed:mock-activity-v2";
+    if (await this.redis.exists(marker)) return;
+    const now = this.now();
+    const password = this.hashPassword("demo123");
+
+    const staffSeeds: Array<[string, string, string, UserRole]> = [
+      ["u-demo-admin-2", "Nguyễn Hoàng Quân", "admin2.demo@homestay.local", "ADMIN"],
+      ["u-demo-staff-2", "Lý Mỹ Duyên", "noidung2.demo@homestay.local", "STAFF"],
+      ["u-demo-staff-3", "Trương Đức Thịnh", "kiemduyet.demo@homestay.local", "STAFF"],
+      ["u-demo-owner-3", "Phan Thị Hồng", "owner3.demo@homestay.local", "OWNER"],
+      ["u-demo-owner-4", "Đỗ Minh Trí", "owner4.demo@homestay.local", "OWNER"],
+      ["u-demo-owner-5", "Nguyễn Văn Sơn", "owner5.demo@homestay.local", "OWNER"],
+      ["u-demo-ostaff-2", "Lâm Thảo Vy", "letan2.demo@homestay.local", "OWNER_STAFF"],
+      ["u-demo-ostaff-3", "Huỳnh Tấn Phát", "letan3.demo@homestay.local", "OWNER_STAFF"],
+      ["u-demo-ostaff-4", "Châu Ngọc Hân", "letan4.demo@homestay.local", "OWNER_STAFF"],
+      ["u-demo-ostaff-5", "Ngô Bá Lộc", "letan5.demo@homestay.local", "OWNER_STAFF"]
+    ];
+    for (const [id, name, email, role] of staffSeeds) {
+      await this.upsertDemoUser({ id, name, email, role, banned: false, authLinked: true, passwordHash: password, createdAt: now, updatedAt: now });
+    }
+
+    const customerSeeds: Array<[string, string, string, string, boolean]> = [
+      ["u-mock-khach-9", "Trịnh Bảo Ngọc", "baongoc@khach.demo.local", "0902000009", false],
+      ["u-mock-khach-10", "Mai Đức Long", "duclong@khach.demo.local", "0902000010", false],
+      ["u-mock-khach-11", "Tạ Phương Thảo", "phuongthao@khach.demo.local", "0902000011", false],
+      ["u-mock-khach-12", "Lương Quang Vinh", "quangvinh@khach.demo.local", "0902000012", false],
+      ["u-mock-khach-13", "Kiều Anh Thư", "anhthu@khach.demo.local", "0902000013", false],
+      ["u-mock-khach-14", "Đoàn Nhật Minh", "nhatminh@khach.demo.local", "0902000014", false],
+      ["u-mock-khach-15", "Vũ Hải Yến", "haiyen@khach.demo.local", "0902000015", false],
+      ["u-mock-khach-16", "Cao Tiến Dũng", "tiendung@khach.demo.local", "0902000016", false],
+      ["u-mock-khach-17", "Phùng Khánh Linh", "khanhlinh@khach.demo.local", "0902000017", false],
+      ["u-mock-khach-18", "Dương Thế Hiển", "thehien@khach.demo.local", "0902000018", false],
+      ["u-mock-khach-19", "Tô Mỹ Tiên", "mytien@khach.demo.local", "0902000019", true],
+      ["u-mock-khach-20", "La Gia Bảo", "giabao@khach.demo.local", "0902000020", true]
+    ];
+    for (const [id, name, email, phone, banned] of customerSeeds) {
+      await this.upsertDemoUser({ id, name, email, phone, role: "CUSTOMER", banned, authLinked: true, passwordHash: password, createdAt: now, updatedAt: now });
+    }
+    const customers = customerSeeds.filter((seed) => !seed[4]);
+
+    const photo = (id: string) => `https://images.unsplash.com/photo-${id}?auto=format&fit=crop&w=1200&q=80`;
+    const homestaySeeds: Array<[string, string, string, string, string, number, number, number, string, string[]]> = [
+      ["hs-hoa-thanh-garden", "u-demo-owner-3", "Vườn mai Hòa Thành", "Phòng", "Hòa Thành, Tây Ninh", 450000, 4, 4.7, "1505693416388-ac5ce068fe85", ["Wifi", "Máy lạnh", "Sân vườn", "Bãi đậu xe"]],
+      ["hs-long-hoa-house", "u-demo-owner-3", "Nhà cổ Long Hoa", "Nhà nguyên căn", "Long Hoa, Hòa Thành, Tây Ninh", 980000, 8, 4.9, "1564013799919-ab600027ffc6", ["Wifi", "Bếp", "Sân vườn", "Bãi đậu xe"]],
+      ["hs-duong-minh-chau", "u-demo-owner-3", "Homestay đồi Dương Minh Châu", "Phòng", "Dương Minh Châu, Tây Ninh", 380000, 4, 4.6, "1500530855697-b586d89ba3ee", ["Wifi", "Máy lạnh", "BBQ"]],
+      ["hs-tan-chau-farm", "u-demo-owner-4", "Trang trại cao su Tân Châu", "Nhà nguyên căn", "Tân Châu, Tây Ninh", 720000, 8, 4.7, "1445019980597-93fa8acb246c", ["Wifi", "Bếp", "BBQ", "Sân vườn"]],
+      ["hs-lo-go-camp", "u-demo-owner-4", "Lều rừng Lò Gò - Xa Mát", "Lều Glamping", "Tân Biên, Tây Ninh", 420000, 4, 4.8, "1510798831971-661eb04b3739", ["BBQ", "Lửa trại", "Bãi đậu xe"]],
+      ["hs-ben-cau-river", "u-demo-owner-4", "Nhà sàn ven sông Vàm Cỏ", "Phòng", "Bến Cầu, Tây Ninh", 400000, 4, 4.5, "1478131143081-80f7f84ca84d", ["Wifi", "Máy lạnh", "Câu cá"]],
+      ["hs-ninh-son-studio", "u-demo-owner-5", "Studio Ninh Sơn", "Phòng", "Phường Ninh Sơn, Tây Ninh", 350000, 3, 4.6, "1522708323590-d24dbb6b0267", ["Wifi", "Máy lạnh", "Bếp nhỏ"]],
+      ["hs-suoi-da-villa", "u-demo-owner-5", "Villa hồ Suối Đá", "Nhà nguyên căn", "Suối Đá, Dương Minh Châu, Tây Ninh", 1450000, 12, 4.9, "1613977257363-707ba9348227", ["Wifi", "Hồ bơi", "Bếp", "BBQ", "Sân vườn"]],
+      ["hs-ma-thien-lanh", "u-demo-owner-5", "Lều suối Ma Thiên Lãnh", "Lều Glamping", "Thạnh Tân, Tây Ninh", 390000, 4, 4.7, "1601918774946-25832a4be0d6", ["BBQ", "Lửa trại", "Suối"]]
+    ];
+    const gallery = ["1500530855697-b586d89ba3ee", "1500534314209-a25ddb2bd429", "1510798831971-661eb04b3739", "1601918774946-25832a4be0d6", "1478131143081-80f7f84ca84d", "1560448204-603b3fc33ddc", "1618221195710-dd6b41faaea6", "1564013799919-ab600027ffc6"].map(photo);
+    const newHomestays: HomestayRecord[] = [];
+    for (const [index, [id, ownerId, name, type, location, priceFrom, capacity, rating, image, amenities]] of homestaySeeds.entries()) {
+      const homestay: HomestayRecord = {
+        id,
+        ownerId,
+        name,
+        type,
+        location,
+        description: `${name} nằm ở ${location.split(",")[0]}, phù hợp nghỉ dưỡng cuối tuần, gần các điểm tham quan và quán ăn địa phương.`,
+        priceFrom,
+        capacity,
+        rating,
+        imageUrl: photo(image),
+        amenities,
+        createdAt: new Date(Date.now() - (index + 1) * 86_400_000).toISOString(),
+        updatedAt: now
+      };
+      if (!(await this.redis.exists(this.key("homestay", id)))) {
+        await this.redis.set(this.key("homestay", id), homestay);
+        await this.redis.sadd("idx:homestays", id);
+        await this.redis.sadd(this.key("owner_homestays", ownerId), id);
+        const images: HomestayImageRecord[] = [
+          { id: `img-${id}-main`, homestayId: id, url: homestay.imageUrl, alt: name, position: 0, createdAt: now },
+          ...Array.from({ length: 4 }, (_, offset) => ({
+            id: `img-${id}-${offset + 1}`,
+            homestayId: id,
+            url: gallery[(index + offset) % gallery.length],
+            alt: `${name} - góc ${offset + 1}`,
+            position: offset + 1,
+            createdAt: now
+          }))
+        ];
+        for (const item of images) {
+          await this.redis.set(this.key("homestay_image", item.id), item);
+          await this.redis.sadd(this.key("homestay_images", id), item.id);
+        }
+      }
+      newHomestays.push(homestay);
+    }
+    await this.ensureMinimumDemoRoomsForHomestays();
+
+    const assignments: Array<[string, string[]]> = [
+      ["u-demo-ostaff-2", ["hs-hoa-thanh-garden", "hs-long-hoa-house", "hs-duong-minh-chau"]],
+      ["u-demo-ostaff-3", ["hs-tan-chau-farm", "hs-lo-go-camp", "hs-ben-cau-river"]],
+      ["u-demo-ostaff-4", ["hs-ninh-son-studio", "hs-suoi-da-villa", "hs-ma-thien-lanh"]],
+      ["u-demo-ostaff-5", ["hs-tan-bien", "hs-dau-tieng-cabin", "hs-toa-thanh"]]
+    ];
+    for (const [staffId, homestayIds] of assignments) {
+      await this.redis.sadd(this.key("staff_assignments", staffId), ...homestayIds);
+    }
+    for (const [staffId, homestayIds] of assignments.slice(0, 3)) {
+      const group = newHomestays.filter((homestay) => homestayIds.includes(homestay.id));
+      await this.seedHomestayActivity(group, customers, new Set(homestayIds), staffId);
+    }
+
+    const reports: ReportRecord[] = [
+      { id: "report-mock-fake-photo", reporterId: "u-mock-khach-10", reportedUserId: "u-demo-owner-4", reason: "Ảnh homestay không giống thực tế", status: "OPEN", createdAt: now },
+      { id: "report-mock-rude", reporterId: "u-demo-owner-5", reportedUserId: "u-mock-khach-19", reason: "Khách có lời lẽ xúc phạm nhân viên lễ tân", status: "RESOLVED", createdAt: now },
+      { id: "report-mock-scam", reporterId: "u-mock-khach-13", reportedUserId: "u-mock-khach-20", reason: "Mời chuyển khoản ngoài hệ thống để được giảm giá", status: "OPEN", createdAt: now }
+    ];
+    for (const report of reports) {
+      await this.redis.set(this.key("report", report.id), report);
+      await this.redis.sadd("idx:reports", report.id);
+    }
+
+    const articles: ArticleRecord[] = [
+      {
+        id: "art-mock-banh-canh",
+        authorId: "u-demo-staff-2",
+        title: "Bánh canh Trảng Bàng: ăn ở đâu cho đúng vị",
+        slug: "banh-canh-trang-bang",
+        imageUrl: "https://images.unsplash.com/photo-1559847844-5315695dadae?auto=format&fit=crop&w=1400&q=85",
+        excerpt: "Sợi bánh canh bột gạo, thịt heo luộc và rau rừng: gợi ý quán quen của người địa phương.",
+        content: "Bánh canh Trảng Bàng nổi tiếng nhờ sợi bánh làm từ bột gạo và nước dùng ninh xương.\n\nNên ăn kèm thịt đùi heo luộc, rau rừng và bánh tráng phơi sương.\n\nCác quán ven quốc lộ 22 mở từ sáng sớm, thuận tiện cho khách lưu trú ở Trảng Bàng và Gò Dầu.",
+        status: "PUBLISHED",
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: "art-mock-lo-go",
+        authorId: "u-demo-staff-2",
+        title: "Vườn quốc gia Lò Gò - Xa Mát: một ngày trong rừng",
+        slug: "vuon-quoc-gia-lo-go-xa-mat",
+        imageUrl: "https://images.unsplash.com/photo-1510798831971-661eb04b3739?auto=format&fit=crop&w=1400&q=85",
+        excerpt: "Ngắm chim, đi bộ đường mòn và những lưu ý khi vào rừng mùa khô.",
+        content: "Lò Gò - Xa Mát là khu rừng đặc dụng ở huyện Tân Biên.\n\nMùa khô từ tháng 12 đến tháng 4 là thời điểm dễ đi bộ đường mòn và ngắm chim. Nên đi cùng hướng dẫn viên của vườn.\n\nKhách có thể nghỉ đêm tại các khu lều gần cửa rừng để xuất phát sớm.",
+        status: "PUBLISHED",
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: "art-mock-suoi-da",
+        authorId: "u-demo-staff-3",
+        title: "Hồ Suối Đá: điểm ngắm hoàng hôn ít người biết",
+        slug: "ho-suoi-da-hoang-hon",
+        imageUrl: "https://images.unsplash.com/photo-1478131143081-80f7f84ca84d?auto=format&fit=crop&w=1400&q=85",
+        excerpt: "Cung đường ven hồ, thời điểm đẹp và cách kết hợp với chuyến lên núi Bà Đen.",
+        content: "Hồ Suối Đá thuộc huyện Dương Minh Châu, cách trung tâm Tây Ninh khoảng 20 km.\n\nHoàng hôn đẹp nhất vào khoảng 17 giờ 30 trong mùa khô. Có thể kết hợp lên núi Bà Đen buổi sáng và về hồ buổi chiều.",
+        status: "PUBLISHED",
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: "art-mock-draft-moto",
+        authorId: "u-demo-staff-3",
+        title: "Cẩm nang thuê xe máy tại Tây Ninh (bản nháp)",
+        slug: "thue-xe-may-tay-ninh",
+        imageUrl: "",
+        excerpt: "Giá thuê, giấy tờ cần mang và lưu ý khi đi đường đèo.",
+        content: "Bản nháp: bổ sung bảng giá tham khảo theo mùa.",
         status: "DRAFT",
         createdAt: now,
         updatedAt: now
