@@ -2,6 +2,7 @@ import { ConflictException, BadRequestException, ForbiddenException, Inject, Inj
 import { ConfigService } from "@nestjs/config";
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "crypto";
 import { RedisService } from "../redis/redis.service";
+import { GUIDE_ARTICLE_CONTENT, MOC_BAI_PRICE_FROM, MOC_BAI_ROOM_PRICES, NEW_GUIDE_ARTICLES } from "./guide-articles";
 import {
   Article,
   AuthenticatedUser,
@@ -57,7 +58,38 @@ export class BusinessStoreService implements OnModuleInit {
       await this.ensureMinimumDemoRoomsForHomestays();
       await this.seedMockActivity();
       await this.seedMockActivityV2();
+      await this.syncDemoContentV3();
     }
+  }
+
+  // Applied once per Redis lifetime (the marker disappears whenever Redis is wiped and reseeded):
+  // long-form guide articles, five extra guide articles and the new Transit Stay Mộc Bài prices.
+  // Seed articles are only rewritten while they still hold the short seed text, so staff edits survive.
+  private async syncDemoContentV3() {
+    const marker = "seed:demo-content-v3";
+    if (await this.redis.exists(marker)) return;
+    const now = this.now();
+
+    for (const [id, content] of Object.entries(GUIDE_ARTICLE_CONTENT)) {
+      const article = await this.get<ArticleRecord>("article", id);
+      if (article && article.content.length < content.length) await this.saveArticle({ ...article, content, updatedAt: now });
+    }
+    for (const { daysAgo, ...input } of NEW_GUIDE_ARTICLES) {
+      if (await this.redis.exists(this.key("article", input.id))) continue;
+      const createdAt = new Date(Date.now() - daysAgo * 86_400_000).toISOString();
+      await this.saveArticle({ ...input, status: "PUBLISHED", createdAt, updatedAt: createdAt });
+    }
+
+    const homestay = await this.get<HomestayRecord>("homestay", "hs-moc-bai");
+    if (homestay) {
+      await this.redis.set(this.key("homestay", homestay.id), { ...homestay, priceFrom: MOC_BAI_PRICE_FROM, updatedAt: now });
+      for (const [roomId, pricePerNight] of Object.entries(MOC_BAI_ROOM_PRICES)) {
+        const room = await this.get<RoomRecord>("room", roomId);
+        if (room) await this.redis.set(this.key("room", room.id), { ...room, pricePerNight, updatedAt: now });
+      }
+    }
+
+    await this.redis.set(marker, now);
   }
 
   async findOrCreateGoogleUser(input: { googleSub: string; email: string; name?: string }) {
@@ -1401,7 +1433,7 @@ export class BusinessStoreService implements OnModuleInit {
         type: "Phòng",
         location: "Bến Cầu, Tây Ninh",
         description: "Lưu trú ngắn ngày gần Mộc Bài, có đưa đón và check-in linh hoạt.",
-        priceFrom: 320000,
+        priceFrom: 150000,
         capacity: 2,
         rating: 4.3,
         imageUrl: "https://images.unsplash.com/photo-1590490360182-c33d57733427?auto=format&fit=crop&w=1200&q=80",
@@ -1476,7 +1508,7 @@ export class BusinessStoreService implements OnModuleInit {
       { id: "room-demo-go-dau", homestayId: "hs-go-dau", name: "Bungalow ven song", roomType: "Bungalow", pricePerNight: 460000, capacity: 4, totalUnits: 4, active: true, createdAt: now, updatedAt: now },
       { id: "room-demo-tan-bien-house", homestayId: "hs-tan-bien", name: "Nhà gỗ 4 phòng", roomType: "Nhà nguyên căn", pricePerNight: 880000, capacity: 10, totalUnits: 1, active: true, createdAt: now, updatedAt: now },
       { id: "room-demo-cabin-lake", homestayId: "hs-dau-tieng-cabin", name: "Cabin hoàng hôn", roomType: "Cabin", pricePerNight: 540000, capacity: 2, totalUnits: 5, active: true, createdAt: now, updatedAt: now },
-      { id: "room-demo-moc-bai", homestayId: "hs-moc-bai", name: "Phòng transit", roomType: "Transit", pricePerNight: 320000, capacity: 2, totalUnits: 8, active: true, createdAt: now, updatedAt: now },
+      { id: "room-demo-moc-bai", homestayId: "hs-moc-bai", name: "Phòng transit", roomType: "Transit", pricePerNight: 200000, capacity: 2, totalUnits: 8, active: true, createdAt: now, updatedAt: now },
       { id: "room-demo-retreat", homestayId: "hs-phuoc-dong", name: "Lều retreat", roomType: "Lều retreat", pricePerNight: 610000, capacity: 6, totalUnits: 3, active: true, createdAt: now, updatedAt: now },
       { id: "room-demo-city-loft", homestayId: "hs-city-loft", name: "Loft trung tâm", roomType: "Loft", pricePerNight: 500000, capacity: 3, totalUnits: 6, active: true, createdAt: now, updatedAt: now },
       { id: "room-demo-orchard-villa", homestayId: "hs-orchard-villa", name: "Villa nguyên căn", roomType: "Villa", pricePerNight: 1250000, capacity: 12, totalUnits: 1, active: true, createdAt: now, updatedAt: now }
