@@ -60,6 +60,36 @@ export class BusinessStoreService implements OnModuleInit {
       await this.seedMockActivityV2();
       await this.syncDemoContentV3();
     }
+    await this.applyDemoAccountPasswords();
+  }
+
+  // DEMO_ACCOUNT_PASSWORDS='{"owner.demo@homestay.local":"..."}' gives role demo accounts a password, on any
+  // environment. Only @homestay.local addresses are accepted (nobody can own them through Google), and the
+  // passwords live only in the deployment's environment, never in the repository. Runs on every boot, so the
+  // accounts keep working after Redis is wiped and reseeded.
+  private async applyDemoAccountPasswords() {
+    const raw = process.env.DEMO_ACCOUNT_PASSWORDS?.trim();
+    if (!raw) return;
+    let entries: Record<string, unknown>;
+    try {
+      entries = JSON.parse(raw);
+    } catch {
+      console.warn("DEMO_ACCOUNT_PASSWORDS is not valid JSON; demo passwords not applied");
+      return;
+    }
+    const now = this.now();
+    for (const [rawEmail, rawPassword] of Object.entries(entries)) {
+      const email = this.email(rawEmail);
+      const password = String(rawPassword ?? "");
+      if (!email.endsWith("@homestay.local") || password.length < 8) continue;
+      const userId = await this.redis.get<string>(this.key("user_email", email));
+      const existing = userId ? await this.get<UserRecord>("user", userId) : undefined;
+      if (existing) {
+        await this.saveUser({ ...existing, banned: false, authLinked: true, passwordHash: this.hashPassword(password), updatedAt: now });
+      } else if (email === "admin.demo@homestay.local") {
+        await this.saveUser({ id: "u-admin-demo-local", name: "Quản trị demo", email, role: "ADMIN", banned: false, authLinked: true, passwordHash: this.hashPassword(password), createdAt: now, updatedAt: now });
+      }
+    }
   }
 
   // Applied once per Redis lifetime (the marker disappears whenever Redis is wiped and reseeded):
